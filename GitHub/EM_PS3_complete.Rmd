@@ -1,0 +1,335 @@
+---
+title: "Empirical Methods - Practical 3"
+author: "Chantal Wolf, Julius Moser, Marco Masoch"
+date: "`r Sys.Date()`"
+output: pdf_document
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+# Get and clean data
+```{r}
+library(AER)
+data("TeachingRatings")
+TR <- TeachingRatings
+
+TR$female    <- as.numeric(TR$gender   == "female")
+TR$minority  <- as.numeric(TR$minority == "yes")
+TR$nonnative <- as.numeric(TR$native   == "no")      # 1 = non-native English speaker
+TR$tenure    <- as.numeric(TR$tenure   == "yes")     # 1 = tenure track
+TR$lower     <- as.numeric(TR$division == "lower")   # 1 = lower division
+TR$onecredit <- as.numeric(TR$credits  == "single")  # 1 = one-credit course
+TR$prof      <- as.numeric(as.character(TR$prof))    # instructor ID as a number
+
+# drop the old text/factor columns that were renamed
+TR <- TR[, !(names(TR) %in% c("gender", "native", "division", "credits"))]
+```
+
+\newpage
+# Reproduce Results
+
+\newpage
+## Reproduce: Beauty evaluations, individual and composite
+```{r}
+# Only the composite row: the six individual raters are not in the public data.
+# Beauty is measured per instructor -> one row per instructor (94)
+profs <- TR[!duplicated(TR$prof), ]
+
+table2 <- data.frame("Average" = mean(profs$beauty),
+                     "SD"      = sd(profs$beauty),
+                     "Minimum" = min(profs$beauty),
+                     "Maximum" = max(profs$beauty),
+                     row.names = "Composite standardized rating")
+
+knitr::kable(table2, digits = 2, booktabs = TRUE, align = "r",
+             caption = "Beauty evaluations, composite")
+```
+
+\newpage
+## Reproduce Table 3: Weighted least-squares estimates of the determinants of class ratings
+```{r}
+# subsamples
+males   <- subset(TR, female == 0)
+females <- subset(TR, female == 1)
+lowdiv  <- subset(TR, lower == 1)
+updiv   <- subset(TR, lower == 0)
+
+# Column 1: all classes
+m1 <- lm(eval ~ beauty + female + minority + nonnative + tenure + lower + onecredit,
+         data = TR, weights = students)
+# Column 2: male instructors (variable "female" is dropped)
+m2 <- lm(eval ~ beauty + minority + nonnative + tenure + lower + onecredit,
+         data = males, weights = students)
+# Column 3: female instructors (variable "female" is dropped)
+m3 <- lm(eval ~ beauty + minority + nonnative + tenure + lower + onecredit,
+         data = females, weights = students)
+# Column 4: lower-division classes (variable "lower" is dropped)
+m4 <- lm(eval ~ beauty + female + minority + nonnative + tenure + onecredit,
+         data = lowdiv, weights = students)
+# Column 5: upper-division classes (variable "lower" is dropped)
+m5 <- lm(eval ~ beauty + female + minority + nonnative + tenure + onecredit,
+         data = updiv, weights = students)
+
+models <- list(m1, m2, m3, m4, m5)
+vars   <- names(coef(m1))[-1]   # all variables except the intercept
+
+## TABLE REPRESENTATION ##
+
+# estimates and clustered SEs: one column per model
+est <- sapply(models, function(m) coef(m)[vars])
+se  <- sapply(models, function(m) sqrt(diag(vcovCL(m, cluster = ~prof)))[vars])
+
+# p-values of the beauty coefficient (clustered SEs)                          
+p_beauty <- sapply(models, function(m)                                        
+  coeftest(m, vcov = vcovCL, cluster = ~prof)["beauty", 4])                   
+
+# combine into "estimate (SE)"; "-" if the variable is not in the model
+table3 <- matrix(paste0(round(est, 3), " (", round(se, 3), ")"), nrow = length(vars))
+table3[is.na(est)] <- "-"
+
+# R-squared, sample sizes and p-value of beauty as extra rows
+table3 <- rbind(table3,
+                round(sapply(models, function(m) summary(m)$r.squared), 3),
+                sapply(models, nobs),
+                round(p_beauty, 3))                                           
+
+rownames(table3) <- c("Composite standardized beauty", "Female", "Minority",
+                      "Non-native English", "Tenure track", "Lower division",
+                      "One-credit course", "R2", "N courses",
+                      "p-value beauty")                                       
+colnames(table3) <- c("All", "Males", "Females", "Lower division", "Upper division")
+
+knitr::kable(table3, booktabs = TRUE, align = "r",
+             caption = "Weighted least-squares estimates of the determinants of class ratings")
+
+# Effect of moving from -1 SD to +1 SD of beauty
+coef(m1)["beauty"] * 2 * sd(profs$beauty)   # paper: 0.46
+```
+
+\newpage
+## Reproduce Figure 1: Beauty and course evaluations
+```{r}
+# predicted rating at each beauty percentile, other variables at their means
+b      <- coef(m1)["beauty"]
+w      <- TR$students
+beauty <- quantile(TR$beauty, (1:99) / 100)   # beauty at percentiles 1-99
+
+pred <- weighted.mean(TR$eval, w) + b * (beauty - weighted.mean(TR$beauty, w))
+
+plot(1:99, pred, type = "b", pch = 18, col = "darkblue", ylim = c(3, 5),
+     xlab = "Percentile of beauty", ylab = "Expected course evaluation",
+     main = "Fig. 1. Beauty and course evaluations")
+```
+
+\newpage
+## Standard error of eval
+```{r}
+sd(TR$eval)   # 0.555
+
+w <- TR$students
+sqrt(sum(w * (TR$eval - weighted.mean(TR$eval, w))^2) / sum(w))
+```
+
+\newpage
+# Critical Evaluation
+## OVB: Age
+```{r}
+## OVB from omitting age
+gamma <- coef(lm(eval ~ beauty + female + minority + nonnative + tenure + lower + onecredit + age,
+                 data = TR, weights = students))["age"]
+delta <- coef(lm(age ~ beauty + female + minority + nonnative + tenure + lower + onecredit,
+                 data = TR, weights = students))["beauty"]
+
+knitr::kable(data.frame(gamma = gamma, delta = delta, bias = gamma * delta, row.names = "Age"),
+             digits = 4, booktabs = TRUE, align = "r",
+             caption = "Omitted variable bias from age")
+```
+
+\newpage
+# Extension
+```{r}
+# =============================================================================
+# extension.R  -  Problem Set 3, part (e): Extension and robustness
+# Replication of Hamermesh & Parker (2005), "Beauty in the Classroom"
+#
+# Data:    TeachingRatings from the R package AER
+# Output:  tables/extension.tex   (LaTeX table, use \input{tables/extension.tex})
+#          figures/jackknife.pdf  (leave-one-professor-out estimates)
+# Run from the project root folder (only relative paths are used).
+#
+# Idea of the extension:
+#   Beauty only varies BETWEEN the 94 professors, never across the courses of
+#   one professor. So the 463 courses contain much less independent information
+#   than it seems. We check whether the result survives when
+#     (2) the gender difference is tested formally in one pooled model,
+#     (3)-(4) the professor (not the course) is the unit of observation,
+#     (jackknife) any single professor is dropped from the sample.
+# =============================================================================
+
+library(AER)       # data
+library(sandwich)  # vcovCL, vcovHC
+library(lmtest)    # coeftest
+
+dir.create("tables",  showWarnings = FALSE)
+dir.create("figures", showWarnings = FALSE)
+
+data("TeachingRatings", package = "AER")
+d <- TeachingRatings
+
+# --- 1. Dummies (same coding as in the replication) --------------------------
+d$female    <- as.numeric(d$gender   == "female")
+d$minority  <- as.numeric(d$minority == "yes")
+d$nonnative <- as.numeric(d$native   == "no")
+d$tenure    <- as.numeric(d$tenure   == "yes")
+d$lower     <- as.numeric(d$division == "lower")
+d$onecredit <- as.numeric(d$credits  == "single")
+d$prof      <- droplevels(as.factor(d$prof))
+
+controls <- "female + minority + nonnative + tenure + lower + onecredit"
+f_base   <- as.formula(paste("eval ~ beauty +", controls))
+f_int    <- as.formula(paste("eval ~ beauty + beauty:female +", controls))
+
+cat("\nNumber of courses per professor (how many professors teach k courses):\n")
+print(table(table(d$prof)))
+
+# --- 2. Column (1): baseline, course level (= Table 3, column 1) -------------
+m1 <- lm(f_base, data = d, weights = students)
+V1 <- vcovCL(m1, cluster = ~prof)
+cat("\n(1) Baseline WLS, course level, SE clustered by professor\n")
+print(coeftest(m1, vcov = V1))
+
+# --- 3. Column (2): pooled model with beauty x female interaction ------------
+# The paper only splits the sample (0.384 men vs 0.128 women) but never tests
+# whether the difference is significant. The interaction coefficient is
+# (effect for women - effect for men).
+m2 <- lm(f_int, data = d, weights = students)
+V2 <- vcovCL(m2, cluster = ~prof)
+cat("\n(2) WLS with beauty x female interaction, SE clustered by professor\n")
+print(coeftest(m2, vcov = V2))
+
+# Beauty effect for female instructors = beauty + beauty:female
+g <- setNames(rep(0, length(coef(m2))), names(coef(m2)))
+g[c("beauty", "beauty:female")] <- 1
+b_fem  <- sum(g * coef(m2))
+se_fem <- sqrt(drop(t(g) %*% V2 %*% g))
+p_fem  <- 2 * pt(abs(b_fem / se_fem), m2$df.residual, lower.tail = FALSE)
+cat(sprintf("\nBeauty effect for female instructors: %.3f (SE %.3f), p = %.3f\n",
+            b_fem, se_fem, p_fem))
+
+# --- 4. Columns (3) and (4): professor level ----------------------------------
+# Check that instructor characteristics are constant within professor
+inst_vars <- c("beauty", "female", "minority", "nonnative", "tenure")
+n_vary <- sapply(inst_vars, function(v)
+  sum(tapply(d[[v]], d$prof, function(x) length(unique(x))) > 1))
+cat("\nNumber of professors for whom the variable varies across courses",
+    "(should be 0):\n")
+print(n_vary)
+
+# Collapse to one row per professor
+prof_df <- do.call(rbind, lapply(split(d, d$prof), function(x) {
+  w <- x$students
+  data.frame(prof      = as.character(x$prof[1]),
+             eval      = weighted.mean(x$eval, w),      # average rating
+             beauty    = mean(x$beauty),
+             female    = mean(x$female),
+             minority  = mean(x$minority),
+             nonnative = mean(x$nonnative),
+             tenure    = mean(x$tenure),
+             lower     = weighted.mean(x$lower, w),     # share lower-division
+             onecredit = weighted.mean(x$onecredit, w), # share one-credit
+             n_courses = nrow(x),
+             n_eval    = sum(w))
+}))
+cat("\nNumber of professors:", nrow(prof_df), "\n")
+
+# (3) professor level, weighted by total number of evaluations
+m3 <- lm(f_base, data = prof_df, weights = n_eval)
+V3 <- vcovHC(m3, type = "HC1")
+cat("\n(3) Professor level, WLS (weights = number of evaluations), robust SE\n")
+print(coeftest(m3, vcov = V3))
+
+# (4) professor level, every professor has the same weight
+m4 <- lm(f_base, data = prof_df)
+V4 <- vcovHC(m4, type = "HC1")
+cat("\n(4) Professor level, OLS (equal weights), robust SE\n")
+print(coeftest(m4, vcov = V4))
+
+# --- 5. Jackknife: drop one professor at a time -------------------------------
+ids <- levels(d$prof)
+jk  <- sapply(ids, function(p)
+  coef(lm(f_base, data = d[d$prof != p, ], weights = students))[["beauty"]])
+names(jk) <- ids
+
+cat("\nLeave-one-professor-out estimates of the beauty coefficient:\n")
+print(summary(jk))
+
+infl <- order(abs(jk - coef(m1)[["beauty"]]), decreasing = TRUE)[1:5]
+cat("\nThe 5 most influential professors:\n")
+print(data.frame(prof         = ids[infl],
+                 beta_without = round(jk[infl], 3),
+                 n_courses    = as.vector(table(d$prof)[ids[infl]]),
+                 beauty       = round(prof_df$beauty[match(ids[infl], prof_df$prof)], 2)),
+      row.names = FALSE)
+
+b1  <- coef(m1)[["beauty"]]
+se1 <- sqrt(V1["beauty", "beauty"])
+pdf("figures/jackknife.pdf", width = 7, height = 4)
+par(mar = c(4, 4, 1, 1))
+plot(sort(jk), pch = 19, cex = 0.6,
+     ylim = range(c(0, jk, b1 - 1.96 * se1, b1 + 1.96 * se1)),
+     xlab = "Omitted professor (sorted by estimate)",
+     ylab = "Beauty coefficient")
+abline(h = b1, lty = 2)                                   # full-sample estimate
+abline(h = b1 + c(-1.96, 1.96) * se1, lty = 3, col = "grey40")  # 95% CI
+abline(h = 0, col = "grey60")
+dev.off()
+
+# --- 6. Write LaTeX table -----------------------------------------------------
+stars <- function(p) if (p < 0.01) "^{***}" else if (p < 0.05) "^{**}" else if (p < 0.1) "^{*}" else ""
+
+cell <- function(m, V, v) {
+  if (!(v %in% names(coef(m))) || is.na(coef(m)[[v]])) return(c("", ""))
+  b  <- coef(m)[[v]]
+  se <- sqrt(V[v, v])
+  p  <- 2 * pt(abs(b / se), m$df.residual, lower.tail = FALSE)
+  c(sprintf("$%.3f%s$", b, stars(p)), sprintf("(%.3f)", se))
+}
+
+mods <- list(list(m1, V1), list(m2, V2), list(m3, V3), list(m4, V4))
+rows <- c("beauty"        = "Composite standardized beauty",
+          "beauty:female" = "Beauty $\\times$ female")
+
+lines <- c("\\begin{tabular}{lcccc}",
+           "\\toprule",
+           " & (1) & (2) & (3) & (4) \\\\",
+           " & Baseline & Interaction & Professor & Professor \\\\",
+           " & WLS & WLS & WLS & OLS \\\\",
+           "\\midrule")
+for (v in names(rows)) {
+  cs <- sapply(mods, function(x) cell(x[[1]], x[[2]], v))   # 2 x 4 matrix
+  lines <- c(lines,
+             paste(rows[[v]], "&", paste(cs[1, ], collapse = " & "), "\\\\"),
+             paste(" &", paste(cs[2, ], collapse = " & "), "\\\\[2pt]"))
+}
+r2   <- sapply(mods, function(x) sprintf("%.3f", summary(x[[1]])$r.squared))
+nob  <- sapply(mods, function(x) nobs(x[[1]]))
+lines <- c(lines,
+           "\\midrule",
+           sprintf("Beauty effect, female instructors & & $%.3f%s$ & & \\\\",
+                   b_fem, stars(p_fem)),
+           sprintf(" & & (%.3f) & & \\\\", se_fem),
+           "\\midrule",
+           "Unit of observation & Course & Course & Professor & Professor \\\\",
+           paste("Observations &", paste(nob, collapse = " & "), "\\\\"),
+           paste("$R^2$ &", paste(r2, collapse = " & "), "\\\\"),
+           "Standard errors & Clustered & Clustered & Robust & Robust \\\\",
+           "\\bottomrule",
+           "\\end{tabular}")
+writeLines(lines, "tables/extension.tex")
+cat("\nWritten: tables/extension.tex and figures/jackknife.pdf\n")
+```
